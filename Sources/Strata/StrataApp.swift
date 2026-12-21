@@ -1,0 +1,192 @@
+import AppKit
+import StrataCore
+import SwiftUI
+
+@MainActor
+final class ProjectModel: ObservableObject {
+    @Published var folder: URL?
+    @Published var snapshots: [Snapshot] = []
+    @Published var selected: UUID?
+    @Published var message = "Choose a folder containing Ableton Live sets."
+    private var history: ProjectHistory?
+    private var watch: FolderWatch?
+    private var pending: Task<Void, Never>?
+
+    var snapshot: Snapshot? { snapshots.first { $0.id == selected } }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Strata keeps snapshot history in a hidden .strata folder inside this project."
+        if panel.runModal() == .OK, let folder = panel.url { open(folder) }
+    }
+
+    func open(_ folder: URL) {
+        do {
+            let resolved = folder.standardizedFileURL.resolvingSymlinksInPath()
+            let newHistory = try ProjectHistory(folder: resolved)
+            let newWatch = try FolderWatch(folder: resolved) { [weak self] in
+                Task { @MainActor in self?.schedule() }
+            }
+            pending?.cancel()
+            history = newHistory
+            watch = newWatch
+            self.folder = resolved
+            UserDefaults.standard.set(resolved.path, forKey: "projectFolder")
+            snapshots = []
+            selected = nil
+            schedule(delay: .zero)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func schedule(delay: Duration = .seconds(2), retry: Bool = true) {
+        pending?.cancel()
+        pending = Task { [weak self, history] in
+            do {
+                try await Task.sleep(for: delay)
+                guard let self, let history else { return }
+                let issues = try await history.scan()
+                let results = try await history.snapshots()
+                guard !Task.isCancelled else { return }
+                snapshots = results
+                if selected == nil { selected = results.first?.id }
+                message = issues.first ?? (results.isEmpty ? "Watching for Ableton saves…" : "Watching · \(results.count) snapshots")
+                if !issues.isEmpty, retry { schedule(delay: .seconds(3), retry: false) }
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.message = error.localizedDescription
+            }
+        }
+    }
+
+    func saveLabel(_ title: String, for item: Snapshot) {
+        Task {
+            do {
+                try await history?.label(item.id, as: title)
+                snapshots = try await history?.snapshots() ?? []
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    func restore(_ item: Snapshot, asCopy: Bool) {
+        Task {
+            do {
+                guard let history else { return }
+                let url = try await history.restore(item, asCopy: asCopy)
+                if asCopy { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                schedule(delay: .zero)
+            } catch { message = error.localizedDescription }
+        }
+    }
+}
+
+@main
+struct StrataApp: App {
+    @StateObject private var model = ProjectModel()
+
+    var body: some Scene {
+        WindowGroup("Strata") {
+            ProjectView(model: model)
+                .frame(minWidth: 820, minHeight: 530)
+                .task {
+                    if model.folder == nil, let path = UserDefaults.standard.string(forKey: "projectFolder") {
+                        model.open(URL(fileURLWithPath: path))
+                    }
+                }
+        }
+        MenuBarExtra("Strata", systemImage: "clock.arrow.circlepath") {
+            Text(model.message)
+            Button("Choose Project…") { model.chooseFolder() }
+            Button("Scan Now") { model.schedule(delay: .zero) }.disabled(model.folder == nil)
+            Divider()
+            Button("Quit Strata") { NSApp.terminate(nil) }
+        }
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Choose Project…") { model.chooseFolder() }.keyboardShortcut("o")
+            }
+        }
+    }
+}
+
+private struct ProjectView: View {
+    @ObservedObject var model: ProjectModel
+    @State private var name = ""
+    @State private var restoreItem: Snapshot?
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $model.selected) {
+                ForEach(model.snapshots) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(item.label ?? URL(fileURLWithPath: item.path).lastPathComponent,
+                              systemImage: item.label == nil ? "waveform" : "pin.fill")
+                        Text(item.date, format: .dateTime.month().day().hour().minute())
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .tag(item.id)
+                }
+            }
+            .navigationSplitViewColumnWidth(260)
+        } detail: {
+            if let item = model.snapshot {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(item.label ?? item.path).font(.largeTitle.bold())
+                        Text(item.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                        HStack {
+                            TextField("Snapshot label", text: $name)
+                            Button("Save Label") { model.saveLabel(name, for: item) }
+                            Button("Reveal Copy") { model.restore(item, asCopy: true) }
+                            Button("Restore In Place") { restoreItem = item }
+                        }
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("Changes").font(.headline)
+                            ForEach(Array(item.changes.enumerated()), id: \.offset) { _, change in Text(change) }
+                        }
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text("Arrangement").font(.headline)
+                            if let tempo = item.arrangement.tempo {
+                                Text("\(tempo.formatted()) BPM").foregroundStyle(.secondary)
+                            }
+                            ForEach(Array(item.arrangement.tracks.enumerated()), id: \.offset) { _, track in
+                                HStack {
+                                    Text(track.name).frame(width: 140, alignment: .leading)
+                                    ForEach(0..<min(track.clips, 24), id: \.self) { _ in
+                                        RoundedRectangle(cornerRadius: 3).fill(.teal.opacity(0.68)).frame(width: 12, height: 13)
+                                    }
+                                    Text("\(track.clips)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(26)
+                }
+                .onChange(of: item.id, initial: true) { name = item.label ?? "" }
+            } else {
+                ContentUnavailableView("No Snapshots", systemImage: "waveform", description: Text(model.message))
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Choose Project", systemImage: "folder.badge.plus") { model.chooseFolder() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Text(model.message).font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(8).background(.thinMaterial)
+        }
+        .confirmationDialog("Restore this Ableton set?", isPresented: Binding(
+            get: { restoreItem != nil }, set: { if !$0 { restoreItem = nil } }
+        ), titleVisibility: .visible, presenting: restoreItem) { item in
+            Button("Restore In Place", role: .destructive) { model.restore(item, asCopy: false); restoreItem = nil }
+        } message: { item in
+            Text("Close \(item.path) in Ableton first. Strata will snapshot the current file before replacing it.")
+        }
+    }
+}
