@@ -1,11 +1,20 @@
 import Foundation
 
 public struct Arrangement: Codable, Equatable, Sendable {
+    public struct Clip: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public var name: String
+        public var start: Double?
+        public var end: Double?
+    }
+
     public struct Track: Codable, Equatable, Sendable, Identifiable {
         public let id: String
         public var name: String
         public var devices: [String] = []
         public var clips = 0
+        /// Optional so existing snapshots remain readable.
+        public var arrangementClips: [Clip]?
     }
 
     public var tempo: Double?
@@ -32,6 +41,15 @@ public struct Arrangement: Codable, Equatable, Sendable {
             if earlier.name != track.name { changes.append("Renamed \(earlier.name) → \(track.name)") }
             if earlier.clips != track.clips { changes.append("\(track.name): \(earlier.clips) → \(track.clips) clips") }
             if earlier.devices != track.devices { changes.append("\(track.name): device chain changed") }
+            if let before = earlier.arrangementClips, let after = track.arrangementClips {
+                let clips = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let edited = after.filter { clip in clips[clip.id].map { $0 != clip } ?? false }
+                if !edited.isEmpty {
+                    let names = edited.prefix(3).map(\.name).joined(separator: ", ")
+                    let extra = edited.count > 3 ? " and \(edited.count - 3) more" : ""
+                    changes.append("\(track.name): edited \(names)\(extra)")
+                }
+            }
         }
         let surviving = tracks.filter { old[$0.id] != nil }.map(\.id)
         if previous.tracks.filter({ currentIDs.contains($0.id) }).map(\.id) != surviving {
@@ -114,6 +132,8 @@ private final class LiveXML: NSObject, XMLParserDelegate {
     private var stack: [String] = []
     private var track: Arrangement.Track?
     private var trackDepth = 0
+    private var clip: Arrangement.Clip?
+    private var clipDepth = 0
     private let trackTypes: Set<String> = ["AudioTrack", "MidiTrack", "GroupTrack", "ReturnTrack"]
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
@@ -124,6 +144,7 @@ private final class LiveXML: NSObject, XMLParserDelegate {
         if parent == "Tracks", trackTypes.contains(name) {
             let id = attributes["Id"] ?? "index-\(arrangement.tracks.count)"
             track = .init(id: "\(name):\(id)", name: "\(name) \(arrangement.tracks.count + 1)")
+            track?.arrangementClips = []
             trackDepth = stack.count
         }
         if name == "Manual", parent == "Tempo", track == nil, let value = attributes["Value"] {
@@ -134,15 +155,46 @@ private final class LiveXML: NSObject, XMLParserDelegate {
            stack.count == trackDepth + 2, let value = attributes["Value"], !value.isEmpty {
             track?.name = value
         }
-        if name == "AudioClip" || name == "MidiClip" { track?.clips += 1 }
+        if name == "AudioClip" || name == "MidiClip" {
+            track?.clips += 1
+            // Session slots can have clip-local timing. Only draw clips
+            // found under the Arrangement event lists on the beat axis.
+            if clip == nil, parent == "Events",
+               stack.contains("ArrangerAutomation") || stack.contains("ClipTimeable"),
+               !stack.contains("ClipSlot") {
+                let index = track?.arrangementClips?.count ?? 0
+                let id = attributes["Id"] ?? "index-\(index)"
+                clip = .init(id: "\(name):\(id)", name: "Clip \(index + 1)", start: beat(attributes["Time"]))
+                clipDepth = stack.count
+            }
+        }
+        if clip != nil, stack.count == clipDepth + 1 {
+            let value = attributes["Value"]
+            switch name {
+            case "Name": if let value, !value.isEmpty { clip?.name = value }
+            case "CurrentStart": if let value = beat(value) { clip?.start = value }
+            case "CurrentEnd": clip?.end = beat(value)
+            default: break
+            }
+        }
         if parent == "Devices" { track?.devices.append(name) }
     }
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if stack.count == clipDepth, var clip {
+            if let start = clip.start, let end = clip.end, end <= start { clip.end = nil }
+            track?.arrangementClips?.append(clip)
+            self.clip = nil
+        }
         if stack.count == trackDepth, let track {
             arrangement.tracks.append(track)
             self.track = nil
         }
         _ = stack.popLast()
+    }
+
+    private func beat(_ value: String?) -> Double? {
+        guard let value, let beat = Double(value), abs(beat) <= 1_000_000_000 else { return nil }
+        return beat
     }
 }

@@ -149,6 +149,7 @@ private struct ProjectView: View {
                             ForEach(Array(item.changes.enumerated()), id: \.offset) { _, change in Text(change) }
                         }
                         VStack(alignment: .leading, spacing: 9) {
+                            let axis = beatAxis(for: item.arrangement)
                             Text("Arrangement").font(.headline)
                             if let tempo = item.arrangement.tempo {
                                 Text("\(tempo.formatted()) BPM").foregroundStyle(.secondary)
@@ -156,9 +157,7 @@ private struct ProjectView: View {
                             ForEach(Array(item.arrangement.tracks.enumerated()), id: \.offset) { _, track in
                                 HStack {
                                     Text(track.name).frame(width: 140, alignment: .leading)
-                                    ForEach(0..<min(track.clips, 24), id: \.self) { _ in
-                                        RoundedRectangle(cornerRadius: 3).fill(.teal.opacity(0.68)).frame(width: 12, height: 13)
-                                    }
+                                    ClipLane(track: track, axis: axis)
                                     Text("\(track.clips)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
                             }
@@ -187,6 +186,44 @@ private struct ProjectView: View {
             Button("Restore In Place", role: .destructive) { model.restore(item, asCopy: false); restoreItem = nil }
         } message: { item in
             Text("Close \(item.path) in Ableton first. Strata will snapshot the current file before replacing it.")
+        }
+    }
+
+    private func beatAxis(for arrangement: Arrangement) -> ClosedRange<Double> {
+        let clips = arrangement.tracks.flatMap { $0.arrangementClips ?? [] }
+        let start = min(0, clips.compactMap(\.start).min() ?? 0)
+        let end = clips.compactMap { $0.end ?? $0.start.map { $0 + 1 } }.max() ?? 16
+        return start...max(start + 16, end)
+    }
+}
+
+private struct ClipLane: View {
+    let track: Arrangement.Track
+    let axis: ClosedRange<Double>
+
+    var body: some View {
+        let clips = track.arrangementClips ?? []
+        if clips.contains(where: { $0.start != nil }) {
+            let span = axis.upperBound - axis.lowerBound
+            Canvas { context, size in
+                for clip in clips {
+                    guard let start = clip.start else { continue }
+                    let x = (start - axis.lowerBound) / span * size.width
+                    let width = max(3, ((clip.end ?? (start + 1)) - start) / span * size.width)
+                    let bar = CGRect(x: x, y: 2, width: min(size.width - x, width), height: size.height - 4)
+                    if bar.width > 0 { context.fill(Path(roundedRect: bar, cornerRadius: 3), with: .color(.teal.opacity(0.76))) }
+                }
+            }
+            .frame(height: 19)
+            .background(.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityLabel(clips.map(\.name).joined(separator: ", "))
+        } else {
+            HStack {
+                ForEach(0..<min(track.clips, 24), id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 3).fill(.teal.opacity(0.38)).frame(width: 12, height: 13)
+                }
+                Spacer(minLength: 0)
+            }
         }
     }
 }

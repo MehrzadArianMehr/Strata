@@ -14,7 +14,9 @@ struct Check {
         func save(tempo: Int, track: String) throws {
             let xml = """
                 <Ableton><LiveSet><Tracks><AudioTrack Id="1"><Name><EffectiveName Value="\(track)"/></Name>
-                <AudioClip Id="0"/><Devices><Reverb/></Devices></AudioTrack></Tracks>
+                <ArrangerAutomation><Events><AudioClip Id="0" Time="\(tempo - 120)">
+                <Name Value="Intro"/><CurrentStart Value="\(tempo - 120)"/><CurrentEnd Value="\(tempo - 112)"/>
+                </AudioClip></Events></ArrangerAutomation><Devices><Reverb/></Devices></AudioTrack></Tracks>
                 <MasterTrack><Tempo><Manual Value="\(tempo)"/></Tempo></MasterTrack></LiveSet></Ableton>
                 """
             let plain = root.appendingPathComponent("source.xml")
@@ -44,6 +46,8 @@ struct Check {
         precondition(afterUnchangedScan.count == 2)
         precondition(timeline[0].changes.contains("Tempo: 124 → 126 BPM"))
         precondition(timeline[0].changes.contains("Renamed Pad → Lead"))
+        precondition(timeline[0].changes.contains("Lead: edited Intro"))
+        precondition(timeline[0].arrangement.tracks.first?.arrangementClips?.first?.start == 6)
         precondition(timeline[0].parent == timeline[1].id)
         try await history.label(timeline[1].id, as: "Client approved")
         let copy = try await history.restore(timeline[1], asCopy: true)
