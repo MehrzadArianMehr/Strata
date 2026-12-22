@@ -7,7 +7,7 @@ An Ableton-first prototype for browsing and restoring project history on macOS 1
 1. Run `./scripts/build-app.sh` with the macOS command-line developer tools, then open `dist/Strata.app`.
 2. Choose the folder containing your `.als` files. Strata creates a `.strata` history folder alongside your project.
 3. Save in Ableton. Strata watches nested folders with FSEvents and waits briefly for writes to settle. Identical saves are skipped.
-4. Pick a snapshot to see changes in tempo, track names, clip counts, and device chains. When the set exposes Arrangement clip timing, the track preview uses a shared beat axis and reports edits to matching clip IDs. Add a label, reveal a side-by-side copy in Finder, or close the set in Ableton before restoring in place.
+4. Pick a snapshot to see changes in tempo, track names, clip counts, and device chains. Use **Compare with** to compare two saved versions of the same set. When the set exposes Arrangement clip timing, the track preview uses a shared beat axis and reports edits to matching clip IDs. Add a label, reveal a side-by-side copy in Finder, or close the set in Ableton before restoring in place.
 
 The first slice stores full, deduplicated `.als` objects by SHA-256 and indexes snapshots in SQLite. Restores try APFS cloning and fall back to copying. Strata captures the current set before an in-place restore and leaves a file untouched when it can't safely capture it. The menu item keeps watching while the main window is closed; the app must stay running.
 

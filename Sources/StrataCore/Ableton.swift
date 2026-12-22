@@ -55,7 +55,7 @@ public struct Arrangement: Codable, Equatable, Sendable {
         if previous.tracks.filter({ currentIDs.contains($0.id) }).map(\.id) != surviving {
             changes.append("Reordered tracks")
         }
-        return changes.isEmpty ? ["File changed; the tracked arrangement is unchanged"] : changes
+        return changes.isEmpty ? ["No differences in the tracked arrangement"] : changes
     }
 }
 

@@ -117,6 +117,7 @@ private struct ProjectView: View {
     @ObservedObject var model: ProjectModel
     @State private var name = ""
     @State private var restoreItem: Snapshot?
+    @State private var comparisonID: UUID?
 
     var body: some View {
         NavigationSplitView {
@@ -134,6 +135,9 @@ private struct ProjectView: View {
             .navigationSplitViewColumnWidth(260)
         } detail: {
             if let item = model.snapshot {
+                let alternatives = model.snapshots.filter { $0.path == item.path && $0.id != item.id }
+                let baseline = alternatives.first { $0.id == comparisonID }
+                let changes = baseline.map { item.arrangement.changes(from: $0.arrangement) } ?? item.changes
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         Text(item.label ?? item.path).font(.largeTitle.bold())
@@ -146,7 +150,17 @@ private struct ProjectView: View {
                         }
                         VStack(alignment: .leading, spacing: 7) {
                             Text("Changes").font(.headline)
-                            ForEach(Array(item.changes.enumerated()), id: \.offset) { _, change in Text(change) }
+                            if !alternatives.isEmpty {
+                                Picker("Compare with", selection: $comparisonID) {
+                                    Text("Previous save").tag(UUID?.none)
+                                    ForEach(alternatives) { snapshot in
+                                        let date = snapshot.date.formatted(date: .abbreviated, time: .standard)
+                                        Text(snapshot.label.map { "\($0) · \(date)" } ?? date)
+                                            .tag(Optional(snapshot.id))
+                                    }
+                                }
+                            }
+                            ForEach(Array(changes.enumerated()), id: \.offset) { _, change in Text(change) }
                         }
                         VStack(alignment: .leading, spacing: 9) {
                             let axis = beatAxis(for: item.arrangement)
@@ -166,7 +180,10 @@ private struct ProjectView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(26)
                 }
-                .onChange(of: item.id, initial: true) { name = item.label ?? "" }
+                .onChange(of: item.id, initial: true) {
+                    name = item.label ?? ""
+                    comparisonID = nil
+                }
             } else {
                 ContentUnavailableView("No Snapshots", systemImage: "waveform", description: Text(model.message))
             }
