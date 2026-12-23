@@ -1,9 +1,23 @@
 #!/bin/bash
+# Builds dist/Strata.app for Intel and Apple Silicon Macs.
+#   scripts/build-app.sh            universal release build
+#   scripts/build-app.sh --native   this Mac's architecture only, faster
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 name=Strata
-swift build --product "$name"
-bin="$(swift build --show-bin-path)/$name"
+case "${1:-}" in
+  "") archs=(x86_64 arm64) ;;
+  --native) archs=("$(uname -m)") ;;
+  *) echo "usage: $0 [--native]" >&2; exit 2 ;;
+esac
+# Each architecture has its own build folder: SwiftPM shares one build
+# database between triples in the same folder.
+bins=()
+for arch in "${archs[@]}"; do
+  build=(swift build -c release --product "$name" --scratch-path ".build/$arch" --triple "$arch-apple-macosx15.0")
+  "${build[@]}"
+  bins+=("$("${build[@]}" --show-bin-path)/$name")
+done
 work="$(mktemp -d)"
 trap '/bin/rm -rf "$work"' EXIT
 app="$PWD/dist/$name.app"
@@ -15,7 +29,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp Resources/Info.plist "$app/Contents/"
-cp "$bin" "$app/Contents/MacOS/"
+lipo -create "${bins[@]}" -output "$app/Contents/MacOS/$name"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-printf '%s\n' "$app"
+echo "$app ($(lipo -archs "$app/Contents/MacOS/$name"))"
