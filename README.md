@@ -1,6 +1,6 @@
 # Strata
 
-<img src="Resources/Strata.svg" width="128" alt="A glass folder with a Mac pointer and a media file">
+<img src="Resources/Strata.png" width="128" alt="A glass folder holding a Mac pointer and a photo on a lavender tile">
 
 An Ableton-first prototype for browsing and restoring project history on macOS 15+.
 
