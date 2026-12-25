@@ -6,6 +6,7 @@ import Foundation
 ///     strata-check                     runs all checks
 ///     strata-check read FILE…          shows what Strata understands of projects
 ///     strata-check compare OLD NEW     shows what changed between two of them
+///     strata-check scan FOLDER         keeps versions once, as the app would
 @main
 struct Check {
     static func main() async throws {
@@ -13,11 +14,14 @@ struct Check {
         switch arguments.first {
         case "read": for path in arguments.dropFirst() { try await Inspect.show(URL(fileURLWithPath: path)) }
         case "compare" where arguments.count == 3: try Inspect.compare(URL(fileURLWithPath: arguments[1]), URL(fileURLWithPath: arguments[2]))
+        case "scan" where arguments.count == 2:
+            let report = try await History(folder: URL(fileURLWithPath: arguments[1]), catalog: .standard).scan()
+            print("kept \(report.saved.count), waiting \(report.waiting.count)\(report.problems.map { "\n  " + $0 }.joined())")
         case nil:
             try await HistoryChecks().all()
             print("\(Tally.shared.passed) passed, \(Tally.shared.failed) failed")
             exit(Tally.shared.failed == 0 ? 0 : 1)
-        default: print("usage: strata-check [read FILE… | compare OLD NEW]")
+        default: print("usage: strata-check [read FILE… | compare OLD NEW | scan FOLDER]")
         }
     }
 }
