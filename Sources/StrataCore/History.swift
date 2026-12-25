@@ -84,6 +84,8 @@ public actor History {
     private var stamps: [String: String] = [:]
     /// How often a document was found half-written in the same state.
     private var doubts: [String: (stamp: String, count: Int)] = [:]
+    /// Files that look like a known document under a new name, by path.
+    private var moves: [String: String] = [:]
 
     public init(folder: URL, catalog: Catalog) throws {
         let root = Self.real(folder)
@@ -308,8 +310,9 @@ public actor History {
         guard fs.fileExists(atPath: root.path) else { throw StrataError.notAFolder }
         var report = ScanReport()
         let found = changed.map { find(near: $0) } ?? findAll()
-        if changed == nil { try noticeRenames(found.map(\.path)) }
-        for (index, item) in found.enumerated() {
+        let moving = try noticeRenames(found.map(\.path))
+        report.waiting = moving.sorted()
+        for (index, item) in found.enumerated() where !moving.contains(item.path) {
             guard !Task.isCancelled else { break }
             progress?(index, found.count)
             // Lets the window ask for something between two projects.
@@ -387,17 +390,28 @@ public actor History {
         return found.values.sorted { $0.path < $1.path }
     }
 
-    /// A renamed or moved document keeps its history.
-    private func noticeRenames(_ present: [String]) throws {
+    /// A renamed or moved document keeps its history. Some apps move the old
+    /// file aside for a moment while they save, so a move counts only when it
+    /// is still so at the next scan. Returns the paths to leave until then.
+    private func noticeRenames(_ present: [String]) throws -> Set<String> {
         let known = try db.rows("SELECT id, path, file FROM documents") { ($0.int(0), $0.text(1) ?? "", $0.text(2)) }
-        let knownPaths = Set(known.map(\.1))
+        let knownPaths = Set(known.map(\.1)), new = present.filter { !knownPaths.contains($0) }
+        guard !new.isEmpty else { return [] }
         var missing: [String: Int] = [:]
         for (id, path, file) in known where !fs.fileExists(atPath: root.appending(path: path).path) { if let file { missing[file] = id } }
-        guard !missing.isEmpty else { return }
-        for path in present where !knownPaths.contains(path) {
-            guard let file = fileNumber(root.appending(path: path)), let id = missing.removeValue(forKey: file) else { continue }
-            try db.run("UPDATE documents SET path=?2 WHERE id=?1", [.int(id), .text(path)])
+        var waiting = Set<String>()
+        for path in new {
+            guard let file = fileNumber(root.appending(path: path)), let id = missing[file] else { continue }
+            if moves[path] == file {
+                missing[file] = nil
+                moves[path] = nil
+                try db.run("UPDATE documents SET path=?2 WHERE id=?1", [.int(id), .text(path)])
+            } else {
+                moves[path] = file
+                waiting.insert(path)
+            }
         }
+        return waiting
     }
 
     private func fileNumber(_ url: URL) -> String? {

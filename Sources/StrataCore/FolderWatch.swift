@@ -5,13 +5,14 @@ import Foundation
 public final class FolderWatch {
     /// The changed paths, or nil when everything has to be looked at again.
     public typealias Changed = @Sendable (Set<String>?) -> Void
-    private let store: String
+    private let folder: String, store: String
     private let changed: Changed
     private var stream: FSEventStreamRef?
 
     /// `changed` runs on the main queue.
     public init(folder: URL, changed: @escaping Changed) throws {
         let folder = History.real(folder).path
+        self.folder = folder
         store = folder + "/" + History.storeName
         self.changed = changed
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
@@ -37,7 +38,8 @@ public final class FolderWatch {
         var found = Set<String>()
         for (path, flag) in zip(paths, flags) {
             if Int(flag) & lost != 0 { return changed(nil) }
-            if path != store, !path.hasPrefix(store + "/") { found.insert(path) }
+            // The folder itself says nothing: what changed in it has a path of its own.
+            if path != folder, path != store, !path.hasPrefix(store + "/") { found.insert(path) }
         }
         if !found.isEmpty { changed(found) }
     }

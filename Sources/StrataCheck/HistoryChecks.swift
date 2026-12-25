@@ -220,6 +220,7 @@ struct HistoryChecks: Sendable {
 
         try fs.createDirectory(at: folder.appending(path: "G"), withIntermediateDirectories: true)
         try fs.moveItem(at: folder.appending(path: "A/One.bin"), to: folder.appending(path: "G/Renamed.bin"))
+        expect("a moved project waits once", try await history.scan().waiting == ["G/Renamed.bin"])
         _ = try await history.scan()
         let after = try await history.documents()
         expect("a moved project keeps its history", after.count == 4 && after.contains { $0.path == "G/Renamed.bin" && $0.versions == 1 })
