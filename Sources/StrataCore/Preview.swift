@@ -4,7 +4,7 @@ import os
 import QuickLookThumbnailing
 
 /// Makes the small picture shown beside a version.
-enum Preview {
+public enum Preview {
     static let side = 640
 
     /// The picture in the project, or the one the Finder would show, or a

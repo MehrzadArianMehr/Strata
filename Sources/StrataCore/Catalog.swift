@@ -73,19 +73,6 @@ public struct Catalog: Sendable {
         skipped = apps.reduce(into: Self.alwaysSkipped) { $0.formUnion($1.skipped) }
     }
 
-    private init(_ other: Catalog, apps: [CatalogApp]) {
-        self.apps = apps
-        let names = Set(apps.map(\.name))
-        byFile = other.byFile.mapValues { $0.filter { names.contains($0.name) } }
-        byPackage = other.byPackage.mapValues { $0.filter { names.contains($0.name) } }
-        byName = other.byName.mapValues { $0.filter { names.contains($0.name) } }
-        // Backups of an app that is left out are still backups.
-        skipped = other.skipped
-    }
-
-    /// The same catalog without some apps.
-    public func without(_ names: Set<String>) -> Catalog { names.isEmpty ? self : Catalog(self, apps: apps.filter { !names.contains($0.name) }) }
-
     /// The sections in their order.
     public var fields: [String] { apps.reduce(into: []) { if $0.last != $1.field, !$0.contains($1.field) { $0.append($1.field) } } }
 

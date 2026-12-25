@@ -78,6 +78,8 @@ public actor History {
     private let store: Store
     private let db: Database
     private let catalog: Catalog
+    /// Names of apps whose projects aren't kept.
+    private var leftOut: Set<String> = []
     private let lock: Int32
     private nonisolated var fs: FileManager { .default }
     /// What each document looked like when it was last read.
@@ -297,6 +299,9 @@ public actor History {
         stamps = [:]
     }
 
+    /// Stops keeping new versions of these apps' projects. What is kept stays.
+    public func leaveOut(_ apps: Set<String>) { leftOut = apps }
+
     public func label(_ version: UUID, as text: String) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         try db.run("UPDATE versions SET label=?2 WHERE id=?1", [.text(version.uuidString), text.isEmpty ? .null : .text(String(text.prefix(200)))])
@@ -309,7 +314,7 @@ public actor History {
     public func scan(changed: Set<String>? = nil, progress: (@Sendable (_ done: Int, _ of: Int) -> Void)? = nil) async throws -> ScanReport {
         guard fs.fileExists(atPath: root.path) else { throw StrataError.notAFolder }
         var report = ScanReport()
-        let found = changed.map { find(near: $0) } ?? findAll()
+        let found = (changed.map { find(near: $0) } ?? findAll()).filter { !leftOut.contains($0.app.name) }
         let moving = try noticeRenames(found.map(\.path))
         report.waiting = moving.sorted()
         for (index, item) in found.enumerated() where !moving.contains(item.path) {

@@ -227,6 +227,12 @@ struct HistoryChecks: Sendable {
         try fs.copyItem(at: folder.appending(path: "G"), to: folder.appending(path: "H"))
         expect("a folder that arrives is searched", try await history.scan(changed: [History.real(folder).path + "/H"]).saved == ["H/Renamed.bin"])
         expect("changes elsewhere are left alone", try await history.scan(changed: ["/etc/hosts", History.real(folder).path + "/Other/Theirs.bin", History.real(folder).path + "/A/Backup/Old.bin"]).saved.isEmpty)
+        try Data("text two".utf8).write(to: folder.appending(path: "E/x.same"))
+        try Data("ONE two".utf8).write(to: folder.appending(path: "E/x.same"))
+        await history.leaveOut(["One"])
+        expect("an app can be left out", try await history.scan().saved.isEmpty)
+        await history.leaveOut([])
+        expect("and taken in again", try await history.scan().saved == ["E/x.same"])
         let id = after.first { $0.path == "G/Renamed.bin" }!.id
         try await history.forget(id)
         expect("a project can be forgotten", try await history.documents().count == 4, "") ; expect("and its file stays", fs.fileExists(atPath: folder.appending(path: "G/Renamed.bin").path))
