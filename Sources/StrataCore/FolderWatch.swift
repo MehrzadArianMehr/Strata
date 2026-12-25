@@ -1,35 +1,28 @@
 import CoreServices
 import Foundation
 
-/// FSEvents observes nested saves and atomic replacements without polling.
+/// Tells which paths in a folder change, without polling.
 public final class FolderWatch {
-    private let storePath: String
-    private let changed: @Sendable () -> Void
+    /// The changed paths, or nil when everything has to be looked at again.
+    public typealias Changed = @Sendable (Set<String>?) -> Void
+    private let store: String
+    private let changed: Changed
     private var stream: FSEventStreamRef?
 
-    public init(folder: URL, changed: @escaping @Sendable () -> Void) throws {
-        storePath = folder.appendingPathComponent(".strata").path
+    /// `changed` runs on the main queue.
+    public init(folder: URL, changed: @escaping Changed) throws {
+        let folder = History.real(folder).path
+        store = folder + "/" + History.storeName
         self.changed = changed
-        var context = FSEventStreamContext(
-            version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil, release: nil, copyDescription: nil
-        )
-        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes)
-        stream = FSEventStreamCreate(
-            kCFAllocatorDefault,
-            { _, info, _, paths, _, _ in
-                guard let info else { return }
-                let watcher = Unmanaged<FolderWatch>.fromOpaque(info).takeUnretainedValue()
-                let events = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
-                if events.contains(where: { item in
-                    guard let path = item as? String else { return true }
-                    return path != watcher.storePath && !path.hasPrefix(watcher.storePath + "/")
-                }) { watcher.changed() }
-            },
-            &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.35, flags
-        )
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot
+        stream = FSEventStreamCreate(kCFAllocatorDefault, { _, info, count, paths, flags, _ in
+            guard let info else { return }
+            let paths = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
+            Unmanaged<FolderWatch>.fromOpaque(info).takeUnretainedValue().report(paths, Array(UnsafeBufferPointer(start: flags, count: count)))
+        }, &context, [folder] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5, FSEventStreamCreateFlags(flags))
         guard let stream else { throw CocoaError(.fileReadUnknown) }
-        FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
+        FSEventStreamSetDispatchQueue(stream, .main)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
@@ -38,11 +31,21 @@ public final class FolderWatch {
         }
     }
 
-    deinit {
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
+    private func report(_ paths: [String], _ flags: [FSEventStreamEventFlags]) {
+        // Set when events were dropped, or the folder itself moved or came back.
+        let lost = kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount
+        var found = Set<String>()
+        for (path, flag) in zip(paths, flags) {
+            if Int(flag) & lost != 0 { return changed(nil) }
+            if path != store, !path.hasPrefix(store + "/") { found.insert(path) }
         }
+        if !found.isEmpty { changed(found) }
+    }
+
+    deinit {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
     }
 }

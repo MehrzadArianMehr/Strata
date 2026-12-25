@@ -1,83 +1,60 @@
 import Foundation
-import StrataCore
+@testable import StrataCore
 
+/// Checks Strata without the app.
+///
+///     strata-check                     runs all checks
+///     strata-check read FILE…          shows what Strata understands of projects
+///     strata-check compare OLD NEW     shows what changed between two of them
 @main
 struct Check {
-    @MainActor
     static func main() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("strata-check-\(UUID())")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let set = root.appendingPathComponent("Test.als")
-        let history = try ProjectHistory(folder: root)
-
-        func save(tempo: Int, track: String) throws {
-            let xml = """
-                <Ableton><LiveSet><Tracks><AudioTrack Id="1"><Name><EffectiveName Value="\(track)"/></Name>
-                <ArrangerAutomation><Events><AudioClip Id="0" Time="\(tempo - 120)">
-                <Name Value="Intro"/><CurrentStart Value="\(tempo - 120)"/><CurrentEnd Value="\(tempo - 112)"/>
-                </AudioClip></Events></ArrangerAutomation><Devices><Reverb/></Devices></AudioTrack></Tracks>
-                <MasterTrack><Tempo><Manual Value="\(tempo)"/></Tempo></MasterTrack></LiveSet></Ableton>
-                """
-            let plain = root.appendingPathComponent("source.xml")
-            try Data(xml.utf8).write(to: plain, options: .atomic)
-            let gzip = Process()
-            gzip.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
-            gzip.arguments = ["-c", plain.path]
-            let pipe = Pipe()
-            gzip.standardOutput = pipe
-            try gzip.run()
-            let data = try pipe.fileHandleForReading.readToEnd()
-            gzip.waitUntilExit()
-            precondition(gzip.terminationStatus == 0)
-            try (data ?? Data()).write(to: set, options: .atomic)
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        switch arguments.first {
+        case "read": for path in arguments.dropFirst() { try await Inspect.show(URL(fileURLWithPath: path)) }
+        case "compare" where arguments.count == 3: try Inspect.compare(URL(fileURLWithPath: arguments[1]), URL(fileURLWithPath: arguments[2]))
+        case nil:
+            try await HistoryChecks().all()
+            print("\(Tally.shared.passed) passed, \(Tally.shared.failed) failed")
+            exit(Tally.shared.failed == 0 ? 0 : 1)
+        default: print("usage: strata-check [read FILE… | compare OLD NEW]")
         }
+    }
+}
 
-        try save(tempo: 124, track: "Pad")
-        let initialIssues = try await history.scan()
-        precondition(initialIssues.isEmpty, initialIssues.joined(separator: "\n"))
-        try save(tempo: 126, track: "Lead")
-        let changedIssues = try await history.scan()
-        precondition(changedIssues.isEmpty)
-        let timeline = try await history.snapshots()
-        precondition(timeline.count == 2)
-        _ = try await history.scan()
-        let afterUnchangedScan = try await history.snapshots()
-        precondition(afterUnchangedScan.count == 2)
-        precondition(timeline[0].changes.contains("Tempo: 124 → 126 BPM"))
-        precondition(timeline[0].changes.contains("Renamed Pad → Lead"))
-        precondition(timeline[0].changes.contains("Lead: edited Intro"))
-        precondition(timeline[0].arrangement.tracks.first?.arrangementClips?.first?.start == 6)
-        precondition(timeline[0].parent == timeline[1].id)
-        try await history.label(timeline[1].id, as: "Client approved")
-        let copy = try await history.restore(timeline[1], asCopy: true)
-        let copyArrangement = try Ableton.parse(copy)
-        precondition(copyArrangement.tempo == 124)
-        let untouched = try Ableton.parse(set)
-        precondition(untouched.tempo == 126)
-        _ = try await history.restore(timeline[1], asCopy: false)
-        let restored = try Ableton.parse(set)
-        precondition(restored.tempo == 124)
-        let reopened = try ProjectHistory(folder: root)
-        let persisted = try await reopened.snapshots()
-        precondition(persisted.contains { $0.label == "Client approved" })
+enum Inspect {
+    static func reading(_ file: URL) throws -> (CatalogApp, Reading) {
+        var info = stat()
+        guard lstat(file.path, &info) == 0 else { throw CocoaError(.fileNoSuchFile) }
+        guard let app = Catalog.standard.app(for: file.lastPathComponent, isFolder: info.st_mode & S_IFMT == S_IFDIR, at: file) else { throw StrataError.unsafePath }
+        return (app, Readers.read(file, original: file, app: app))
+    }
 
-        let (events, signal) = AsyncStream<Void>.makeStream()
-        let watch = try FolderWatch(folder: root.resolvingSymlinksInPath()) { signal.yield(()) }
-        defer { withExtendedLifetime(watch) {} }
-        try save(tempo: 128, track: "Watched Save")
-        let timeout = Task {
-            try? await Task.sleep(for: .seconds(5))
-            signal.finish()
+    static func show(_ file: URL) async throws {
+        let start = Date()
+        guard let (app, reading) = try? reading(file) else { return print("\(file.lastPathComponent): not a project Strata knows\n") }
+        let time = Date().timeIntervalSince(start)
+        print("\(file.lastPathComponent): \(app.name)\(reading.isCutOff ? ", CUT OFF" : ""), read in \(String(format: "%.2f", time)) s, own picture: \(reading.preview.map { "\($0.count) bytes, \(Preview.scaled($0) == nil ? "CAN'T BE OPENED" : "fine")" } ?? "none")")
+        guard let info = reading.info else { return print("  no details\n") }
+        print("  saved by: \(info.savedBy ?? "?")  \(info.facts.map { "\($0.name)=\($0.value)" }.joined(separator: " | "))\(info.isPartial ? "  PARTIAL" : "")")
+        if let marks = info.marks { print("  marks: \(marks.keys.sorted().joined(separator: ", "))") }
+        let kinds = Dictionary(grouping: info.items, by: \.kind).mapValues(\.count).sorted { $0.value > $1.value }
+        print("  \(info.items.count) items: \(kinds.map { "\($0.value) \($0.key)" }.joined(separator: ", "))")
+        var depth: [String: Int] = [:]
+        for item in info.items.prefix(40) {
+            let level = item.parent.flatMap { depth[$0] }.map { $0 + 1 } ?? 0
+            depth[item.id] = level
+            let span = item.span.map { " [\(Readers.number($0.start))–\(Readers.number($0.end))]" } ?? ""
+            print("  \(String(repeating: "  ", count: level))· \(item.kind) “\(item.name)”\(span) \(item.facts.map { "\($0.name)=\($0.value)" }.joined(separator: ", ")) #\(item.id)\(item.settings.map { " settings:\($0.count)" } ?? "")\(item.marks.map { " marks:\($0.keys.sorted().joined(separator: ","))" } ?? "")\(item.parent.map { p in info.items.contains { $0.id == p } ? "" : " MISSING PARENT \(p)" } ?? "")")
         }
-        var iterator = events.makeAsyncIterator()
-        let event: Void? = await iterator.next()
-        timeout.cancel()
-        precondition(event != nil, "FSEvents did not observe an atomic Ableton save")
-        let watchedIssues = try await reopened.scan()
-        precondition(watchedIssues.isEmpty)
-        let watched = try await reopened.snapshots()
-        precondition(watched.contains { $0.arrangement.tempo == 128 })
-        print("Strata: gzip parsing, watched saves, snapshots, structural diff, persistence and both restore modes passed.")
+        print("  \(info.media.count) media files\(info.media.isEmpty ? "" : ": " + info.media.prefix(4).joined(separator: ", "))")
+        print("  timelines: \(info.timelines.map { "\($0.name.isEmpty ? "main" : $0.name) \($0.lanes.count) lanes to \(Readers.number($0.end))" }.joined(separator: "; "))\n")
+    }
+
+    static func compare(_ old: URL, _ new: URL) throws {
+        guard let before = try reading(old).1.info, let after = try reading(new).1.info else { return print("no details") }
+        let changes = after.changes(since: before)
+        print("\(changes.count) changes")
+        for change in changes { print("  [\(change.kind)] \(change.text)") }
     }
 }
