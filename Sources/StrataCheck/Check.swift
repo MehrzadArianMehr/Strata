@@ -71,7 +71,7 @@ enum Inspect {
         let whole = try Data(contentsOf: file), copy = FileManager.default.temporaryDirectory.appending(path: "strata-damage-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
         guard whole.count > 100, let app = Catalog.standard.app(for: file.lastPathComponent, isFolder: false, at: file) else { return print("skipped \(file.lastPathComponent)") }
-        var random = Steady(state: UInt64(whole.count)), slowest = 0.0, count = 0, cutOff = 0
+        var random = Steady(state: UInt64(whole.count) &+ (ProcessInfo.processInfo.environment["STRATA_SEED"].flatMap(UInt64.init) ?? 0)), slowest = 0.0, count = 0, cutOff = 0
         let start = Date()
         func read(_ data: Data) throws {
             try data.write(to: copy)
