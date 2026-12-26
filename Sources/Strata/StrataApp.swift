@@ -98,7 +98,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 NSApp.appearance = NSAppearance(named: appearance)
                 let projects = library.folders.flatMap { folder in folder.documents.map { ProjectID(folder: folder.id, document: $0.id) } }
                 if projects.isEmpty { await picture("welcome", appearance, target) }
-                for (index, project) in projects.prefix(6).enumerated() {
+                for (index, project) in projects.prefix(Int(ProcessInfo.processInfo.environment["STRATA_PROJECTS"] ?? "") ?? 6).enumerated() {
                     library.selection = project
                     for page in DetailPage.allCases {
                         NotificationCenter.default.post(name: .showPage, object: page)

@@ -30,17 +30,19 @@ struct VersionDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         header(version, document)
+                        if versions.count > 1 {
+                            Dial(dates: versions.reversed().map(\.date), marked: Set(versions.reversed().enumerated().filter { $0.element.label != nil }.map(\.offset)), index: Binding(
+                                get: { versions.firstIndex { $0.id == version.id }.map { versions.count - 1 - $0 } ?? 0 },
+                                set: { library.version = versions[versions.count - 1 - $0].id }))
+                        }
                         if let picture {
-                            Image(nsImage: picture).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 320)
-                                .background(.quaternary.opacity(0.4)).clipShape(RoundedRectangle(cornerRadius: 10))
+                            Image(nsImage: picture).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: Measure.inside(Measure.card, by: Measure.tight), style: .continuous)).frame(maxWidth: .infinity, maxHeight: 230)
+                                .padding(Measure.tight).card()
                                 .accessibilityLabel("Preview")
                         }
                         if let facts = info?.facts, !facts.isEmpty { Facts(facts: facts) }
                         if info != nil {
-                            Picker("Show", selection: $page) {
-                                ForEach(pages) { Text(title($0)).tag($0) }
-                            }
-                            .pickerStyle(.segmented).labelsHidden()
+                            tabs
                         }
                         switch pages.contains(page) ? page : .changes {
                         case .changes: changes(version)
@@ -49,9 +51,10 @@ struct VersionDetail: View {
                         case .media: MediaList(files: media) { library.restoreMedia(version) }
                         }
                     }
-                    .padding(24).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity)
+                    .padding(Measure.margin).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity)
                 }
                 .toolbar { buttons(version, document) }
+                .scrollContentBackground(.hidden)
                 .confirmationDialog("Go back to \(version.title)?", isPresented: $restoring) {
                     Button("Go Back") { library.restore(version) }
                 } message: { Text(warning(document)) }
@@ -69,6 +72,7 @@ struct VersionDetail: View {
                 ContentUnavailableView("No Version Selected", systemImage: "clock.arrow.circlepath")
             }
         }
+        .pane(Look.paper)
         .task(id: Key(version: library.version, revision: library.folder?.revision)) { await load() }
         .onChange(of: library.version) { other = nil; compared = nil }
         .onReceive(NotificationCenter.default.publisher(for: .showPage)) { if let page = $0.object as? DetailPage { self.page = page } }
@@ -91,6 +95,20 @@ struct VersionDetail: View {
         return document.isMissing ? "The file will be put back where it was." : "\(close) What's in the file now is kept as a version."
     }
 
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach(pages) { item in
+                let isOn = item == (pages.contains(page) ? page : .changes)
+                Button { page = item } label: {
+                    Text(title(item)).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 16).padding(.vertical, 7)
+                        .foregroundStyle(isOn ? .white : .primary).background { if isOn { Capsule().fill(Look.glow) } }.contentShape(.capsule)
+                }
+                .buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(4).floating(Capsule(), Look.card)
+    }
+
     private var pages: [DetailPage] {
         var pages: [DetailPage] = [.changes]
         if info?.timelines.isEmpty == false { pages.append(.timeline) }
@@ -110,11 +128,15 @@ struct VersionDetail: View {
     }
 
     private func header(_ version: Version, _ document: Document) -> some View {
+        HStack(alignment: .center, spacing: 16) {
         VStack(alignment: .leading, spacing: 4) {
-            Text(version.label ?? version.date.formatted(date: .long, time: .shortened)).font(.title.bold()).textSelection(.enabled)
+            Text(version.label ?? version.date.formatted(date: .long, time: .shortened)).font(.display).textSelection(.enabled)
             Text([version.label == nil ? nil : version.date.formatted(date: .long, time: .shortened), info?.savedBy ?? document.app, version.size.formatted(.byteCount(style: .file))].compactMap(\.self).joined(separator: "  ·  "))
                 .foregroundStyle(.secondary)
             if let note = version.note { Text(note).foregroundStyle(.secondary) }
+        }
+        Spacer(minLength: 0)
+        Button("Go Back", systemImage: "arrow.uturn.backward") { restoring = true }.buttonStyle(PillButton(isMain: true)).fixedSize().help("Put this version in the project file")
         }
     }
 
@@ -123,7 +145,6 @@ struct VersionDetail: View {
             Button("Name", systemImage: "tag") { text = version.label ?? ""; naming = true }.help("Give this version a name")
             Button("New Variation", systemImage: "arrow.triangle.branch") { text = ""; branching = true }.help("Start a separate line of versions from here")
             Button("Save a Copy", systemImage: "plus.square.on.square") { library.saveCopy(version) }.help("Save this version as a new file beside the project")
-            Button("Go Back", systemImage: "arrow.uturn.backward") { restoring = true }.labelStyle(.titleAndIcon).help("Put this version in the project file")
         }
     }
 
@@ -142,7 +163,7 @@ struct VersionDetail: View {
             let list = other == nil ? version.changes : compared
             if let list {
                 if list.isEmpty { Text("This is the first version, so there is nothing to compare it with.").foregroundStyle(.secondary) }
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(list.enumerated()), id: \.offset) { _, change in ChangeRow(change: change) }
                 }
             } else { ProgressView().controlSize(.small) }
@@ -162,7 +183,9 @@ struct ChangeRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(color).frame(width: 18).accessibilityHidden(true)
             Text(change.text).textSelection(.enabled)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, Measure.gap).padding(.vertical, Measure.tight).card()
     }
 
     private var symbol: String {
@@ -190,12 +213,13 @@ struct Facts: View {
     let facts: [ProjectInfo.Fact]
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .topLeading)], alignment: .leading, spacing: 12) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: Measure.gap, alignment: .topLeading)], alignment: .leading, spacing: Measure.gap) {
             ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
                 VStack(alignment: .leading, spacing: 1) {
                     Text(fact.name).font(.caption).foregroundStyle(.secondary)
-                    Text(fact.value).lineLimit(2).textSelection(.enabled)
+                    Text(fact.value).font(.heading).lineLimit(2).textSelection(.enabled)
                 }
+                .padding(Measure.gap).frame(maxWidth: .infinity, alignment: .leading).card()
                 .accessibilityElement(children: .combine)
             }
         }
@@ -248,7 +272,7 @@ struct LaneView: View {
                 }
             }
         }
-        .frame(height: 20).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 3))
+        .frame(height: 20).background(Look.card.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
         .accessibilityElement().accessibilityLabel("\(lane.name): \(lane.bars.prefix(20).map(\.name).joined(separator: ", "))")
     }
 }

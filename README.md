@@ -6,7 +6,7 @@ Version history for creative projects. Every time you save, Strata keeps a versi
 
 For macOS 15 or later, on Intel and Apple Silicon.
 
-<img src="Resources/Screenshot.png" width="820" alt="Strata showing the versions of a Blender project and a list of what changed">
+<img src="Resources/Screenshot.png" width="820" alt="Strata showing the versions of an Ableton Live project, a dial to move through them, and what changed">
 
 ## What it does
 

@@ -15,8 +15,10 @@ struct MainWindow: View {
                 } detail: {
                     VersionDetail()
                 }
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             }
         }
+        .tint(Look.accent)
         .overlay(alignment: .bottom) {
             if let activity = library.activity {
                 HStack(spacing: 10) { ProgressView().controlSize(.small); Text(activity) }
@@ -38,25 +40,35 @@ struct Welcome: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 28) {
+            VStack(spacing: 24) {
                 VStack(spacing: 12) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 112, height: 112)
-                    Text("Every save, kept").font(.largeTitle.bold())
+                    Image(nsImage: Look.block).resizable().scaledToFit().frame(width: 290, height: 290)
+                        .shadow(color: .black.opacity(0.45), radius: 34, y: 30).accessibilityHidden(true)
+                    Text("Every save, kept").font(.system(size: 42, weight: .bold).width(.expanded))
                     Text("Choose the folder that holds your projects. Each time you save, Strata keeps a version you can look at, compare and go back to.")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
+                        .font(.title3).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center).frame(maxWidth: 460)
                     Text("Works with \(Catalog.standard.apps.count) apps for music, video, 3D, design and documents.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.white.opacity(0.7))
                 }
                 HStack {
-                    Button("Choose Folder…") { library.chooseFolder() }.buttonStyle(.borderedProminent)
-                    Button("Find My Projects") { library.findPlaces() }.disabled(library.isFinding)
+                    Button("Choose Folder…") { library.chooseFolder() }.buttonStyle(PillButton(isMain: true, onWall: true))
+                    Button("Find My Projects") { library.findPlaces() }.buttonStyle(PillButton(onWall: true)).disabled(library.isFinding)
                 }
-                .controlSize(.large)
                 FoundPlaces().frame(maxWidth: 520)
             }
             .padding(40).frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center)
+        .background {
+            ZStack {
+                Look.wall
+                RadialGradient(colors: [.white.opacity(0.28), .clear], center: UnitPoint(x: 0.5, y: 0.36), startRadius: 10, endRadius: 420)
+            }
+            .ignoresSafeArea()
+        }
+        .environment(\.colorScheme, .dark)
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 }
 
@@ -122,8 +134,9 @@ struct ProjectList: View {
             ForEach(library.folders) { folder in
                 Section {
                     ForEach(shown(folder)) { document in
-                        ProjectRow(document: document)
+                        ProjectRow(document: document, isSelected: library.selection == ProjectID(folder: folder.id, document: document.id))
                             .tag(ProjectID(folder: folder.id, document: document.id))
+                            .listRowInsets(EdgeInsets(top: 0, leading: -6, bottom: 0, trailing: -6))
                             .contextMenu { menu(document, folder) }
                     }
                     if let problem = folder.problem {
@@ -135,7 +148,7 @@ struct ProjectList: View {
                         ProgressView(value: Double(progress.done), total: Double(progress.of)) { Text("Keeping \(progress.done) of \(progress.of)").font(.caption) }
                     }
                 } header: {
-                    Text(folder.name).help(folder.url.path)
+                    Text(folder.name).foregroundStyle(.white.opacity(0.75)).help(folder.url.path)
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }
                             Button("Look for Changes") { folder.look(after: .zero) }
@@ -145,13 +158,25 @@ struct ProjectList: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(nsImage: Look.block).resizable().scaledToFit().frame(width: 54, height: 54).accessibilityHidden(true)
+                Text(library.status).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(3)
+                Spacer(minLength: 0)
+            }
+            .padding(Measure.tight)
+            .background(.white.opacity(0.12), in: .rect(cornerRadius: Measure.card, style: .continuous)).padding(Measure.tight)
+        }
+        .background(Look.wall.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
         .searchable(text: $search, placement: .sidebar, prompt: "Projects or apps")
         .toolbar {
             ToolbarItem {
                 Menu {
                     Button("Choose Folder…") { library.chooseFolder() }
                     Button("Find My Projects…") { isAdding = true }
-                } label: { Label("Add Folder", systemImage: "folder.badge.plus") }
+                } label: { Label("Add Folder", systemImage: "folder.badge.plus") }.tint(.white).foregroundStyle(.white)
             }
         }
         .sheet(isPresented: $isAdding) { AddFolderSheet() }
@@ -187,16 +212,20 @@ struct ProjectList: View {
 
 struct ProjectRow: View {
     @Environment(Library.self) private var library
-    let document: Document
+    let document: Document, isSelected: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(nsImage: library.icon(document.app)).resizable().frame(width: 26, height: 26).accessibilityHidden(true)
+        HStack(spacing: 10) {
+            Image(nsImage: library.icon(document.app)).resizable().frame(width: 30, height: 30).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(document.name).lineLimit(1).truncationMode(.middle)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(document.name).fontWeight(isSelected ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
+                Text(detail).font(.caption).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
             }
+            Spacer(minLength: 0)
         }
+        .foregroundStyle(.white).padding(.horizontal, Measure.tight).padding(.vertical, 6)
+        .background { if isSelected { RoundedRectangle(cornerRadius: Measure.row, style: .continuous).fill(.white.opacity(0.22)) } }
+        .background(OwnSelection())
         .opacity(document.isMissing || document.isIgnored ? 0.55 : 1)
         .help("\(document.path)\n\(document.app)")
     }

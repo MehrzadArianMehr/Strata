@@ -19,10 +19,12 @@ struct VersionList: View {
                     if variations.count > 1 { bar(document) }
                     List(selection: $library.version) {
                         ForEach(days, id: \.day) { day in
-                            Section(title(day.day)) {
+                            Section {
+                                Text(title(day.day)).font(.heading).padding(.top, Measure.tight).padding(.leading, Measure.tight).listRowSeparator(.hidden).selectionDisabled().accessibilityAddTraits(.isHeader)
                                 ForEach(day.versions) { version in
-                                    VersionRow(version: version, isCurrent: version.id == current(document)?.id, isFirst: version.id == versions.last?.id, showsVariation: variations.count > 1 && filter == nil)
+                                    VersionRow(version: version, isCurrent: version.id == current(document)?.id, isFirst: version.id == versions.last?.id, showsVariation: variations.count > 1 && filter == nil, isSelected: version.id == library.version)
                                         .tag(version.id)
+                                        .listRowSeparator(.hidden)
                                         .contextMenu {
                                             Button("Save a Copy") { library.saveCopy(version) }
                                             Button("Delete Version…") { deleting = version }
@@ -31,6 +33,7 @@ struct VersionList: View {
                             }
                         }
                     }
+                    .scrollContentBackground(.hidden)
                 }
                 .navigationTitle(document.name)
                 .navigationSubtitle(document.app)
@@ -40,6 +43,7 @@ struct VersionList: View {
                 ContentUnavailableView("No Project Selected", systemImage: "square.3.layers.3d", description: Text("Choose a project to see its versions."))
             }
         }
+        .pane(Look.shelf)
         .confirmationDialog("Delete this version?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { version in
             Button("Delete Version", role: .destructive) { library.delete(version) }
         } message: { _ in Text("It can't be brought back. Other versions and the project file stay as they are.") }
@@ -96,28 +100,33 @@ struct VersionList: View {
 }
 
 struct VersionRow: View {
-    let version: Version, isCurrent: Bool, isFirst: Bool, showsVariation: Bool
+    let version: Version, isCurrent: Bool, isFirst: Bool, showsVariation: Bool, isSelected: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            VersionPicture(id: version.id).frame(width: 76, height: 48).clipShape(RoundedRectangle(cornerRadius: 5))
+            VersionPicture(id: version.id).frame(width: 84, height: 56).clipShape(RoundedRectangle(cornerRadius: Measure.inside(Measure.card, by: Measure.tight), style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(version.label ?? version.date.formatted(date: .omitted, time: .shortened)).fontWeight(version.label == nil ? .regular : .semibold).lineLimit(1)
+                    Text(version.label ?? version.date.formatted(date: .omitted, time: .shortened)).font(.system(size: 14, weight: .semibold).width(.expanded)).lineLimit(1)
                     Spacer(minLength: 4)
-                    if version.label != nil { Text(version.date, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(.secondary) }
+                    if version.label != nil { Text(version.date, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)) }
                 }
-                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(summary).font(.caption).foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).lineLimit(2)
                 if isCurrent || showsVariation {
                     HStack(spacing: 6) {
-                        if isCurrent { Text("In the file now").foregroundStyle(.tint) }
-                        if showsVariation { Label(version.variation, systemImage: "arrow.triangle.branch").foregroundStyle(.secondary).lineLimit(1) }
+                        if isCurrent { Label("In the file now", systemImage: "circle.fill").labelStyle(Dot()).foregroundStyle(isSelected ? .white : Look.accent) }
+                        if showsVariation { Label(version.variation, systemImage: "arrow.triangle.branch").foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).lineLimit(1) }
                     }
                     .font(.caption)
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(Measure.tight)
+        .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .background {
+            if isSelected { Color.clear.floating(RoundedRectangle(cornerRadius: Measure.card, style: .continuous), Look.glow) } else { Color.clear.card() }
+        }
+        .padding(.vertical, 2).background(OwnSelection())
         .accessibilityElement(children: .combine)
     }
 
@@ -129,6 +138,13 @@ struct VersionRow: View {
     }
 }
 
+/// A label with a small dot.
+struct Dot: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) { configuration.icon.font(.system(size: 6)); configuration.title.fontWeight(.medium) }
+    }
+}
+
 struct VersionPicture: View {
     @Environment(Library.self) private var library
     let id: UUID
@@ -136,8 +152,8 @@ struct VersionPicture: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.quaternary.opacity(0.5))
-            if let picture { Image(nsImage: picture).resizable().scaledToFit() } else { Image(systemName: "doc").foregroundStyle(.tertiary) }
+            Rectangle().fill(Look.card)
+            if let picture { Image(nsImage: picture).resizable().scaledToFit() } else { Image(systemName: "doc").font(.title3).foregroundStyle(Look.accent.opacity(0.55)) }
         }
         .task(id: id) { picture = await library.picture(id) }
         .accessibilityHidden(true)

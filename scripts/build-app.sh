@@ -29,6 +29,8 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp Resources/Info.plist "$app/Contents/"
+/bin/rm -rf "$app/Contents/Resources/Art"
+cp -R Resources/Art "$app/Contents/Resources/Art"
 lipo -create "${bins[@]}" -output "$app/Contents/MacOS/$name"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
