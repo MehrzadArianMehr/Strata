@@ -7,6 +7,7 @@ import Foundation
 ///     strata-check read FILE…          shows what Strata understands of projects
 ///     strata-check compare OLD NEW     shows what changed between two of them
 ///     strata-check scan FOLDER         keeps versions once, as the app would
+///     strata-check damage FILE…        reads damaged copies, which must never crash or hang
 @main
 struct Check {
     static func main() async throws {
@@ -17,11 +18,13 @@ struct Check {
         case "scan" where arguments.count == 2:
             let report = try await History(folder: URL(fileURLWithPath: arguments[1]), catalog: .standard).scan()
             print("kept \(report.saved.count), waiting \(report.waiting.count)\(report.problems.map { "\n  " + $0 }.joined())")
+        case "damage": for path in arguments.dropFirst() { try Inspect.damage(URL(fileURLWithPath: path)) }
         case nil:
+            ReaderChecks().all()
             try await HistoryChecks().all()
             print("\(Tally.shared.passed) passed, \(Tally.shared.failed) failed")
             exit(Tally.shared.failed == 0 ? 0 : 1)
-        default: print("usage: strata-check [read FILE… | compare OLD NEW | scan FOLDER]")
+        default: print("usage: strata-check [read FILE… | compare OLD NEW | scan FOLDER | damage FILE…]")
         }
     }
 }
@@ -60,5 +63,49 @@ enum Inspect {
         let changes = after.changes(since: before)
         print("\(changes.count) changes")
         for change in changes { print("  [\(change.kind)] \(change.text)") }
+    }
+
+    /// Cuts a file short at 20 places and changes a few bytes in up to 200
+    /// more copies. Large files get fewer copies, for about ten seconds.
+    static func damage(_ file: URL) throws {
+        let whole = try Data(contentsOf: file), copy = FileManager.default.temporaryDirectory.appending(path: "strata-damage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        guard whole.count > 100, let app = Catalog.standard.app(for: file.lastPathComponent, isFolder: false, at: file) else { return print("skipped \(file.lastPathComponent)") }
+        var random = Steady(state: UInt64(whole.count)), slowest = 0.0, count = 0, cutOff = 0
+        let start = Date()
+        func read(_ data: Data) throws {
+            try data.write(to: copy)
+            let began = Date()
+            let reading = Readers.read(copy, original: file, app: app)
+            if reading.isCutOff { cutOff += 1 }
+            _ = reading.info?.changes(since: reading.info!)
+            slowest = max(slowest, Date().timeIntervalSince(began))
+            count += 1
+        }
+        for part in 0..<20 where Date().timeIntervalSince(start) < 5 { try read(whole.prefix(whole.count * part / 20)) }
+        for _ in 0..<200 where Date().timeIntervalSince(start) < 10 {
+            var data = whole
+            for _ in 0..<Int.random(in: 1...6, using: &random) {
+                // Half of them near the front, where the lengths and counts are.
+                let place = Bool.random(using: &random) ? Int.random(in: 0..<min(4096, data.count), using: &random) : Int.random(in: 0..<data.count, using: &random)
+                data[place] = [0, 0xff, 0x7f, 0x80, UInt8.random(in: 0...255, using: &random)].randomElement(using: &random)!
+            }
+            try read(data)
+        }
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        print("ok \(count) copies, \(cutOff) cut off, slowest \(String(format: "%.2f", slowest)) s, peak \(usage.ru_maxrss >> 20) MB  \(app.name)  \(file.lastPathComponent)")
+    }
+
+    /// The same numbers every time.
+    struct Steady: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9e37_79b9_7f4a_7c15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xbf58_476d_1ce4_e5b9
+            z = (z ^ (z >> 27)) &* 0x94d0_49bb_1331_11eb
+            return z ^ (z >> 31)
+        }
     }
 }

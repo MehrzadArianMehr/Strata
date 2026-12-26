@@ -11,7 +11,15 @@ public struct ProjectInfo: Codable, Equatable, Sendable {
     /// Where something sits in time, in beats or seconds.
     public struct Span: Codable, Equatable, Sendable {
         public var start: Double, end: Double
-        public init(_ start: Double, _ end: Double) { self.start = start; self.end = end }
+        /// The length of a recording on a timeline in beats. It stays the same
+        /// when the tempo changes, and only the end moves.
+        public var seconds: Double?
+        public init(_ start: Double, _ end: Double, seconds: Double? = nil) { self.start = start; self.end = end; self.seconds = seconds }
+
+        func hasLength(of other: Span) -> Bool {
+            let lengths = seconds.flatMap { own in other.seconds.map { (own, $0) } } ?? (end - start, other.end - other.start)
+            return abs(lengths.0 - lengths.1) <= 0.0001
+        }
     }
 
     /// A track, clip, layer, object, effect and so on.
@@ -101,7 +109,8 @@ public struct Change: Codable, Equatable, Sendable {
 extension ProjectInfo {
     /// What changed since `old`, most important first.
     public func changes(since old: ProjectInfo, limit: Int = 300) -> [Change] {
-        var changes: [Change] = []
+        var changes: [Change] = [], old = old
+        old.takeIDs(from: self)
         let before = Dictionary(old.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let after = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
@@ -136,7 +145,7 @@ extension ProjectInfo {
         for item in items {
             guard let earlier = before[item.id], earlier != item else { continue }
             let prefix = place(item, after)
-            if earlier.name != item.name { changes.append(Change(.changed, prefix + Self.capital("renamed \(earlier.name) to \(item.name)", prefix.isEmpty))) }
+            if Self.isRenamed(earlier, item) { changes.append(Change(.changed, prefix + Self.capital("renamed \(earlier.name) to \(item.name)", prefix.isEmpty))) }
             if earlier.parent != item.parent {
                 let target = item.parent.flatMap { after[$0]?.name }
                 changes.append(Change(.moved, target.map { "Moved \(item.name) into \($0)" } ?? "Moved \(item.name) out of \(earlier.parent.flatMap { before[$0]?.name } ?? "its group")"))
@@ -144,23 +153,28 @@ extension ProjectInfo {
             for line in Self.changes(earlier.facts, item.facts) + Self.settings(earlier.settings, item.settings) + Self.marked(earlier.marks, item.marks) {
                 changes.append(Change(.changed, "\(prefix)\(item.name): \(line)"))
             }
-            if earlier.span != item.span, earlier.parent == item.parent { retimed.append(item) }
+            if earlier.span != item.span, earlier.parent == item.parent {
+                // A new tempo alone is no change to a recording.
+                if let a = earlier.span, let b = item.span, a.start == b.start, a.seconds != nil, a.hasLength(of: b) { continue }
+                retimed.append(item)
+            }
         }
         let trimmed = retimed.filter { item in
             guard let a = before[item.id]?.span, let b = item.span else { return true }
-            return abs((a.end - a.start) - (b.end - b.start)) > 0.0001
+            return !a.hasLength(of: b)
         }
         changes += grouped(retimed.filter { item in !trimmed.contains { $0.id == item.id } }, after, .moved, "moved")
         changes += grouped(trimmed, after, .changed, "changed the length of")
 
-        // Order matters for tracks and layers, not for things placed in time.
+        // Order matters for tracks and layers, not for clips placed in time.
+        func isOrdered(_ item: Item) -> Bool { item.span == nil || item.kind.hasSuffix("layer") }
         var orders: [String: ([String], [String])] = [:]
-        for item in old.items where after[item.id]?.parent == item.parent && item.span == nil { orders[item.parent ?? "", default: ([], [])].0.append(item.id) }
-        for item in items where before[item.id]?.parent == item.parent && before[item.id] != nil && before[item.id]?.span == nil { orders[item.parent ?? "", default: ([], [])].1.append(item.id) }
+        for item in old.items where after[item.id] != nil && after[item.id]?.parent == item.parent && isOrdered(item) { orders[item.parent ?? "", default: ([], [])].0.append(item.id) }
+        for item in items where before[item.id]?.parent == item.parent && before[item.id].map(isOrdered) == true { orders[item.parent ?? "", default: ([], [])].1.append(item.id) }
         for (parent, order) in orders.sorted(by: { $0.key < $1.key }) where order.0 != order.1 && order.0.count == order.1.count {
             guard let first = order.1.first.flatMap({ after[$0] }) else { continue }
             let kinds = Set(order.1.compactMap { after[$0]?.kind })
-            let what = kinds.count == 1 ? Self.plural(first.kind) : "items"
+            let what = kinds.count == 1 ? Self.plural(first.kind) : kinds.allSatisfy { $0.hasSuffix("layer") } ? "layers" : "items"
             changes.append(Change(.moved, (after[parent].map { "\($0.name): r" } ?? "R") + "eordered the \(what)"))
         }
 
@@ -174,6 +188,48 @@ extension ProjectInfo {
             changes = Array(changes.prefix(limit)) + [Change(.note, "And \(rest) more")]
         }
         return changes
+    }
+
+    /// Some formats have no lasting IDs. Their readers put one together from
+    /// what changes least and start it with "~". When just that has changed,
+    /// the same thing would look removed and added at once. Such pairs are
+    /// found by place, kind and name, or by having the same contents.
+    private mutating func takeIDs(from new: ProjectInfo) {
+        guard items.contains(where: { $0.id.hasPrefix("~") }) else { return }
+        func name(_ item: Item) -> String { "\(item.parent ?? "")\u{1}\(item.kind)\u{1}\(item.name)" }
+        func contents(_ item: Item) -> String? {
+            // Another clip in the same place isn't the old one renamed.
+            guard item.span == nil, item.settings != nil || item.marks != nil else { return nil }
+            func list(_ values: [String: String]?) -> String { (values ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\u{2}") }
+            return [item.parent ?? "", item.kind, item.facts.map { "\($0.name)=\($0.value)" }.joined(separator: "\u{2}"), list(item.settings), list(item.marks)].joined(separator: "\u{1}")
+        }
+        // A level of the tree at a time, as parents take part in the keys.
+        for _ in 0..<12 {
+            let before = Set(items.map(\.id)), after = Set(new.items.map(\.id))
+            let gone = items.filter { $0.id.hasPrefix("~") && !after.contains($0.id) }, fresh = new.items.filter { $0.id.hasPrefix("~") && !before.contains($0.id) }
+            guard !gone.isEmpty, !fresh.isEmpty else { return }
+            var ids: [String: String] = [:]
+            for key in [name, contents] as [(Item) -> String?] {
+                let taken = Set(ids.values)
+                let lost = Dictionary(grouping: gone.filter { ids[$0.id] == nil }, by: key), found = Dictionary(grouping: fresh.filter { !taken.contains($0.id) }, by: key)
+                for (key, items) in lost where key != nil && found[key]?.count == items.count { for (one, other) in zip(items, found[key] ?? []) { ids[one.id] = other.id } }
+            }
+            guard !ids.isEmpty else { return }
+            for index in items.indices {
+                if let id = ids[items[index].id] { items[index].id = id }
+                if let id = items[index].parent.flatMap({ ids[$0] }) { items[index].parent = id }
+            }
+        }
+    }
+
+    /// Whether someone gave it another name. Pages and slides are counted, so
+    /// one more at the front renames all others, and a text is often named
+    /// after its first words, which any typing changes.
+    private static func isRenamed(_ old: Item, _ new: Item) -> Bool {
+        guard old.name != new.name else { return false }
+        if ["page", "spread", "slide"].contains(new.kind), ["Page ", "Pages ", "Slide "].contains(where: old.name.hasPrefix), old.name.filter({ !$0.isNumber }) == new.name.filter({ !$0.isNumber }) { return false }
+        let isNamedAfterText = { (item: Item) in item.facts.contains { $0.name == "Text" && $0.value.hasPrefix(item.name) } }
+        return !(isNamedAfterText(old) && isNamedAfterText(new))
     }
 
     /// "Tempo 124 → 126 BPM" for every fact that differs.

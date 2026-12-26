@@ -86,6 +86,16 @@ enum Readers {
     /// At most `digits` decimals, and never "-0".
     static func number(_ value: Double, _ digits: Int = 2) -> String {
         guard value.isFinite else { return "–" }
+        // Large projects need a million of these, and formatting is slow.
+        let scale = [1.0, 10, 100, 1000][min(max(digits, 0), 3)], scaled = (value * scale).rounded()
+        if digits <= 3, abs(scaled) < 1e15 {
+            let whole = Int(abs(scaled)) / Int(scale), rest = Int(abs(scaled)) % Int(scale)
+            let sign = scaled < 0 ? "-" : ""
+            if rest == 0 { return "\(sign)\(whole)" }
+            var decimals = String(rest + Int(scale)).dropFirst()
+            while decimals.last == "0" { decimals.removeLast() }
+            return "\(sign)\(whole).\(decimals)"
+        }
         let text = value.formatted(.number.precision(.fractionLength(0...digits)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
         return text == "-0" ? "0" : text
     }

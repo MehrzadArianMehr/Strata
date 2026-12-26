@@ -23,6 +23,39 @@ final class Database {
         try run("PRAGMA synchronous=FULL")
     }
 
+    /// Opens someone else's database, such as an Audacity project, without
+    /// changing it or leaving files beside it.
+    init(reading file: URL) throws {
+        var address = URLComponents(url: file, resolvingAgainstBaseURL: true)
+        address?.queryItems = [URLQueryItem(name: "immutable", value: "1")]
+        guard sqlite3_open_v2(address?.string ?? file.absoluteString, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            let error = failure()
+            sqlite3_close(db)
+            db = nil
+            throw error
+        }
+    }
+
+    /// Opens a database that is a part of another file.
+    init(inside data: Data) throws {
+        guard sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, data.count > 100, let copy = sqlite3_malloc64(UInt64(data.count)) else {
+            sqlite3_close(db)
+            db = nil
+            throw StrataError.database("it can't be opened")
+        }
+        data.copyBytes(to: UnsafeMutableRawBufferPointer(start: copy, count: data.count))
+        let bytes = copy.assumingMemoryBound(to: UInt8.self)
+        // There is no journal beside a database in memory.
+        for place in 18...19 where bytes[place] == 2 { bytes[place] = 1 }
+        // SQLite frees the copy, also when this fails.
+        guard sqlite3_deserialize(db, "main", bytes, Int64(data.count), Int64(data.count), UInt32(SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY)) == SQLITE_OK else {
+            let error = failure()
+            sqlite3_close(db)
+            db = nil
+            throw error
+        }
+    }
+
     deinit { sqlite3_close(db) }
 
     private func failure() -> StrataError { .database(db.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "it can't be opened") }

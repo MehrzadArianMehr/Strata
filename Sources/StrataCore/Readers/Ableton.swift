@@ -36,7 +36,9 @@ struct Ableton {
         let tracks = set.first("Tracks")?.children ?? []
         let players = tracks.filter { $0.name != "ReturnTrack" && $0.name != "GroupTrack" }.count
         info.fact("Tracks", String(players))
-        info.fact("Scenes", (set.first("Scenes") ?? set.first("SceneNames")).map { String($0.children.count) })
+        let scenes = (set.first("Scenes") ?? set.first("SceneNames"))?.children ?? []
+        info.fact("Scenes", scenes.isEmpty ? nil : String(scenes.count))
+        info.marks = ["Scene names": Readers.mark(scenes.map { $0.value("Name") ?? $0["Value"] ?? "" }.filter { !$0.isEmpty }.joined(separator: "\n"))]
         info.fact("Notes", set.value("Annotation"))
 
         for (index, track) in tracks.enumerated() { add(track, index) }
@@ -60,20 +62,28 @@ struct Ableton {
         let name = [track.value("Name/EffectiveName"), track.value("Name/UserName"), track.at("Name")?["Value"]].compactMap(\.self).first { !$0.isEmpty }
         let group = track.value("TrackGroupId").flatMap { $0 == "-1" ? nil : $0 }
         let chain = track.first("DeviceChain"), mixer = chain?.first("Mixer")
-        var facts: [ProjectInfo.Fact] = [], marks: [String: String] = [:]
-        if let volume = mixer?.value("Volume/Manual").flatMap(Double.init), abs(volume - 1) > 0.0001 { facts.append(.init("Volume", Readers.decibels(volume))) }
-        if let pan = mixer?.value("Pan/Manual").flatMap(Double.init), abs(pan) > 0.004 { facts.append(.init("Pan", "\(Readers.number(abs(pan) * 50, 0))\(pan < 0 ? "L" : "R")")) }
-        if !isMain, mixer?.value("Speaker/Manual") == "false" { facts.append(.init("Muted", "yes")) }
+        var facts = Readers.mixer(gain: mixer?.value("Volume/Manual").flatMap(Double.init), pan: mixer?.value("Pan/Manual").flatMap(Double.init), isMuted: !isMain && mixer?.value("Speaker/Manual") == "false")
+        var marks: [String: String] = [:]
         if track.value("Freeze") == "true" { facts.append(.init("Frozen", "yes")) }
         for (index, send) in (mixer?.first("Sends")?.children ?? []).enumerated() {
             if let amount = send.value("Send/Manual").flatMap(Double.init), amount > 0.0004 { facts.append(.init("Send \(Self.letter(index))", Readers.decibels(amount))) }
         }
-        let envelopes = track.at("AutomationEnvelopes/Envelopes")?.children ?? []
+        // One event only holds a value. The main track always has two such.
+        let envelopes = (track.at("AutomationEnvelopes/Envelopes")?.children ?? []).filter { ($0.first("Automation")?.folded?.occurrences(of: "Event Id=") ?? 0) > 1 }
         if !envelopes.isEmpty {
             facts.append(.init("Automated", Readers.count(envelopes.count, "control")))
             marks["Automation"] = Readers.mark(envelopes.map { "\($0.value("EnvelopeTarget/PointeeId") ?? "")=\($0.first("Automation")?.folded.map(Readers.mark) ?? "")" }.sorted().joined(separator: ","))
         }
-        info.add(.init(id: id, kind: isMain ? "main track" : kinds[track.name] ?? "track", name: isMain ? "Main" : name ?? "Track \(index + 1)", parent: group, facts: facts, marks: marks))
+        let takes = (track.at("TakeLanes/TakeLanes")?.children ?? []).flatMap { $0.at("ClipAutomation/Events")?.children ?? [] }
+        takes.forEach { addMedia($0) }
+        if !takes.isEmpty { marks["Takes"] = Readers.mark(takes.map { "\($0["Time"] ?? "") \($0.value("CurrentEnd") ?? "") \($0.first("Notes")?.folded.map(Readers.mark) ?? "")" }.joined(separator: ",")) }
+        var settings: [String: String] = [:]
+        for (name, path) in [("Audio from", "AudioInputRouting"), ("MIDI from", "MidiInputRouting"), ("Audio to", "AudioOutputRouting"), ("MIDI to", "MidiOutputRouting")] {
+            guard let routing = chain?.first(path) else { continue }
+            settings[name] = ["UpperDisplayString", "LowerDisplayString"].compactMap(routing.value).filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        settings["Delay"] = track.value("TrackDelay/Value").map(Self.readable)
+        info.add(.init(id: id, kind: isMain ? "main track" : kinds[track.name] ?? "track", name: isMain ? "Main" : name ?? "Track \(index + 1)", parent: group, facts: facts, settings: settings, marks: marks))
         guard let chain else { return }
 
         // Live 8 kept devices one level higher.
@@ -89,7 +99,6 @@ struct Ableton {
         for (row, slot) in (sequencer?.first("ClipSlotList")?.children ?? []).enumerated() {
             for clip in slot.at("ClipSlot/Value")?.children ?? [] { add(clip, id: "\(id)/slot \(slot["Id"] ?? String(row))", kind: "session clip", parent: id, span: nil) }
         }
-        for lane in track.at("TakeLanes/TakeLanes")?.children ?? [] { for clip in lane.at("ClipAutomation/Events")?.children ?? [] { addMedia(clip) } }
     }
 
     private mutating func add(_ clip: XMLNode, id: String, kind: String, parent: String, span: ProjectInfo.Span?) {
@@ -102,6 +111,8 @@ struct Ableton {
             marks["Notes"] = Readers.mark(notes)
         }
         if clip.value("Disabled") == "true" { facts.append(.init("Muted", "yes")) }
+        let envelopes = clip.at("Envelopes/Envelopes")?.children ?? []
+        marks["Automation"] = Readers.mark(envelopes.compactMap { $0.first("Automation")?.folded.map(Readers.mark) }.joined(separator: ","))
         if let warp = clip.first("WarpMarkers")?.folded { marks["Warping"] = Readers.mark(warp) }
         for (name, path) in [("Loop start", "Loop/LoopStart"), ("Loop end", "Loop/LoopEnd"), ("Loop", "Loop/LoopOn"), ("Transpose", "PitchCoarse"), ("Detune", "PitchFine"),
                              ("Gain", "SampleVolume"), ("Warp", "IsWarped"), ("Warp mode", "WarpMode"), ("Fade in", "Fades/FadeInLength"), ("Fade out", "Fades/FadeOutLength")] {
@@ -118,13 +129,24 @@ struct Ableton {
         var settings: [String: String] = [:], marks: [String: String] = [:], chains: [XMLNode] = [], state = ""
         collect(device, "", depth: 0, &settings, &chains, &state)
         if !state.isEmpty { marks["Plug-in settings"] = Readers.mark(state) }
-        let plugin = device.descendants("PluginDesc").first?.children.first
+        let plugin = device.first("PluginDesc")?.children.first
         let isPlugin = device.name.contains("Plugin")
-        let own = device.value("UserName").flatMap { $0.isEmpty ? nil : $0 }
-        let type = isPlugin ? plugin?.value("PlugName") ?? plugin?.value("Name") ?? "Plug-in" : Self.names[device.name] ?? Self.words(device.name)
+        // A Max device is known by its patch.
+        let patch = device.at("PatchSlot/Value")?.children.first?.first("FileRef").flatMap(Self.path).map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
+        let type = isPlugin ? plugin?.value("PlugName") ?? plugin?.value("Name") ?? "Plug-in" : patch ?? Self.names[device.name] ?? Self.words(device.name)
+        let own = device.value("UserName").flatMap { $0.isEmpty || $0 == type ? nil : $0 }
         var facts = own.map { _ in [ProjectInfo.Fact("Type", type)] } ?? []
+        if let format = plugin.flatMap({ ["VstPluginInfo": "VST", "Vst3PluginInfo": "VST3", "AuPluginInfo": "Audio Unit"][$0.name] }) { facts.append(.init("Format", format)) }
         if device.value("On/Manual") == "false" { facts.append(.init("Turned off", "yes")) }
         settings["On"] = nil
+        for (index, chain) in chains.enumerated() {
+            guard let mixer = chain.first("MixerDevice"), settings.count < 400 else { continue }
+            // Live names a chain after its devices until someone else does.
+            let name = [chain.value("Name/UserName"), chain.value("Name/EffectiveName")].compactMap(\.self).first { !$0.isEmpty && !$0.contains(" | ") } ?? "Chain \(index + 1)"
+            settings["\(name) volume"] = mixer.value("Volume/Manual").flatMap(Double.init).map(Readers.decibels)
+            settings["\(name) pan"] = mixer.value("Panorama/Manual").flatMap(Double.init).map(Readers.pan)
+            settings["\(name) on"] = mixer.value("Speaker/Manual").map(Self.readable)
+        }
         info.add(.init(id: id, kind: isPlugin ? "plug-in" : "device", name: own ?? type, parent: parent, facts: facts, settings: settings, marks: marks))
         for chain in chains {
             for inner in chain.first("DeviceChain")?.children ?? [] { for device in inner.first("Devices")?.children ?? [] { add(device: device, parent: id, place: "\(id)/\(chain["Id"] ?? "")") } }
@@ -136,6 +158,7 @@ struct Ableton {
         for child in node.children {
             switch child.name {
             case "Branches": chains += child.children
+            case "ParameterList": add(parameters: child.first("ParameterList") ?? child, to: &settings)
             case "Buffer", "ProcessorState", "ControllerState": if let inside = child.folded { state += Readers.mark(inside) + "," }
             case "SampleRef": addMedia(node)
             case "ViewData", "Pointee", "MixerDevice", "ReturnBranches": break
@@ -145,6 +168,17 @@ struct Ableton {
                     collect(child, name, depth: depth + 1, &settings, &chains, &state)
                 }
             }
+        }
+    }
+
+    /// Plug-ins and Max devices name their controls themselves.
+    private func add(parameters: XMLNode, to settings: inout [String: String]) {
+        for parameter in parameters.children where settings.count < 400 {
+            guard let name = parameter.value("ParameterName") ?? parameter.value("Name"), !name.isEmpty,
+                  let value = parameter.value("ParameterValue/Manual") ?? parameter.value("Timeable/Manual") else { continue }
+            let choices = parameter.first("Names")?.children ?? []
+            let choice = Int(value).flatMap { choices.indices.contains($0) ? choices[$0].value("Name") : nil }
+            settings[name] = choice ?? Self.readable(value)
         }
     }
 
@@ -199,7 +233,7 @@ struct Ableton {
 
     private static let names = [
         "InstrumentGroupDevice": "Instrument Rack", "AudioEffectGroupDevice": "Audio Effect Rack", "MidiEffectGroupDevice": "MIDI Effect Rack", "DrumGroupDevice": "Drum Rack",
-        "Eq8": "EQ Eight", "FilterEQ3": "EQ Three", "ChannelEq": "Channel EQ", "Compressor2": "Compressor", "GlueCompressor": "Glue Compressor", "MultibandDynamics": "Multiband Dynamics",
+        "Eq8": "EQ Eight", "AutoFilter2": "Auto Filter", "FilterEQ3": "EQ Three", "ChannelEq": "Channel EQ", "Compressor2": "Compressor", "GlueCompressor": "Glue Compressor", "MultibandDynamics": "Multiband Dynamics",
         "StereoGain": "Utility", "OriginalSimpler": "Simpler", "MultiSampler": "Sampler", "InstrumentVector": "Wavetable", "InstrumentMeld": "Meld", "UltraAnalog": "Analog",
         "LoungeLizard": "Electric", "StringStudio": "Tension", "InstrumentImpulse": "Impulse", "Chorus2": "Chorus-Ensemble", "PhaserNew": "Phaser-Flanger", "FrequencyShifter": "Frequency Shifter",
         "Tube": "Dynamic Tube", "Vinyl": "Vinyl Distortion", "Redux2": "Redux", "Hybrid": "Hybrid Reverb", "Transmute": "Spectral Resonator", "Spectral": "Spectral Time", "Resonator": "Resonators",

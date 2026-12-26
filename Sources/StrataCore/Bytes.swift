@@ -149,7 +149,7 @@ enum Inflate {
 
 /// Reads members out of a ZIP file, the container of many project formats.
 struct ZipFile {
-    struct Entry { let name: String, method: Int, packed: Int, size: Int, offset: Int }
+    struct Entry { let name: String, method: Int, packed: Int, size: Int, offset: Int, crc: UInt32 }
     let entries: [Entry]
     private let bytes: Bytes
 
@@ -188,7 +188,7 @@ struct ZipFile {
                 }
                 extra += 4 + length
             }
-            found.append(Entry(name: name, method: try bytes.le16(place + 10), packed: packed, size: size, offset: offset))
+            found.append(Entry(name: name, method: try bytes.le16(place + 10), packed: packed, size: size, offset: offset, crc: try bytes.integer(place + 16, as: UInt32.self, big: false)))
             place = extraEnd + commentLength
         }
         entries = found
