@@ -460,6 +460,17 @@ public actor History {
     /// A new version whose picture is still to be made from `stage`.
     private struct Kept { let id: UUID, stage: URL, preview: Data?, info: ProjectInfo? }
 
+    /// Audacity, Acorn and some others keep a project in a database. While it
+    /// is open, or after a crash, the last edits are in a second file. A copy
+    /// without that file would be incomplete, and an older version put beside
+    /// it would be damaged by it.
+    private static func isOpenDatabase(_ file: URL) -> Bool {
+        ["-wal", "-journal"].contains { tail in
+            var info = stat()
+            return lstat(file.path + tail, &info) == 0 && info.st_size > 0
+        }
+    }
+
     /// Keeps the document as it is now, or returns nil when nothing changed.
     /// `base` is the version a new variation starts from. An urgent call keeps
     /// even what looks half-written, as going back is how one repairs that.
@@ -474,6 +485,7 @@ public actor History {
         guard lstat(original.path, &info) == 0 else { throw CocoaError(.fileReadNoSuchFile) }
         let isPackage = info.st_mode & S_IFMT == S_IFDIR
         guard store.freeSpace > 200 << 20 else { throw StrataError.diskAlmostFull }
+        if Self.isOpenDatabase(original) { throw isUrgent ? StrataError.openInApp : StrataError.stillSaving }
 
         // The app may save again at any moment, so everything below works on
         // Strata's own copy.
@@ -727,7 +739,8 @@ public actor History {
     /// happens without a pause, so nothing else in Strata can come between.
     private func put(_ item: Version, _ document: Document, _ note: String, _ origin: Version.Origin, variation: String? = nil) async throws -> URL {
         let target = try resolve(document.path)
-        guard let app = catalog.app(for: target.lastPathComponent, isFolder: try files(item.id).first?.path.isEmpty == false, at: nil) ?? catalog.named(document.app) else { throw StrataError.missingVersion }
+        guard let app = try catalog.named(document.app) ?? catalog.app(for: target.lastPathComponent, isFolder: try files(item.id).first?.path.isEmpty == false, at: nil) else { throw StrataError.missingVersion }
+        guard !Self.isOpenDatabase(target) else { throw StrataError.openInApp }
         let isThere = fs.fileExists(atPath: target.path)
         var pending: Kept?, current: String?
         if isThere {

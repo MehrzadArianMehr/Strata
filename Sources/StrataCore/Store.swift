@@ -5,7 +5,7 @@ import zlib
 
 public enum StrataError: LocalizedError, Equatable {
     case notAFolder, unsafePath, damaged(String), stillSaving, changedDuringRestore, database(String)
-    case diskAlmostFull, inUse, tooBroad, missingVersion, readOnly, nameTaken
+    case diskAlmostFull, inUse, tooBroad, missingVersion, readOnly, nameTaken, openInApp
 
     public var errorDescription: String? {
         switch self {
@@ -20,6 +20,7 @@ public enum StrataError: LocalizedError, Equatable {
         case .tooBroad: "That folder is too broad. Choose the folder that holds your projects."
         case .missingVersion: "That version no longer exists."
         case .nameTaken: "Give the variation a name that isn't used yet."
+        case .openInApp: "The project is open in its app. Close it there first, then try again."
         case .readOnly: "Strata can't write to that folder, so it can't keep versions there."
         }
     }

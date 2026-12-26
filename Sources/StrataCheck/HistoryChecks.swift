@@ -160,6 +160,16 @@ struct HistoryChecks: Sendable {
         try await history.renameVariation(document, "Club", to: "Radio")
         expect("a variation can be renamed", try await [history.variations(of: document), [history.documents()[0].variation]] == [["Main", "Radio"], ["Radio"]])
 
+        // A project that is a database and open in its app.
+        let log = URL(fileURLWithPath: file.path + "-wal"), closed = try Data(contentsOf: file)
+        try Data("edits".utf8).write(to: log)
+        try Self.gzip(Self.set(tempo: 141)).write(to: file)
+        expect("an open database waits", try await history.scan().waiting == ["Song.als"])
+        do { try await history.restore(versions[0].id); expect("an open database isn't replaced", false) } catch { expect("an open database isn't replaced", error as? StrataError == .openInApp) }
+        try fs.removeItem(at: log)
+        try closed.write(to: file)
+        _ = try await history.scan()
+
         // A deleted or broken project.
         try fs.removeItem(at: file)
         expect("a deleted project is still listed", try await [history.scan().saved.isEmpty, history.documents()[0].isMissing] == [true, true])
