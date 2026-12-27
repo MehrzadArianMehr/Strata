@@ -2,12 +2,18 @@ import StrataCore
 import SwiftUI
 
 struct SettingsWindow: View {
+    enum Pane { case general, apps, updates }
+    @State var pane = Pane.general
+
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { GeneralSettings() }
-            Tab("Apps", systemImage: "square.grid.2x2") { AppSettings() }
+        TabView(selection: $pane) {
+            Tab("General", systemImage: "gearshape", value: .general) { GeneralSettings() }
+            Tab("Apps", systemImage: "square.grid.2x2", value: .apps) { AppSettings() }
+            Tab("Updates", systemImage: "arrow.down.circle", value: .updates) { Form { UpdateRows() }.formStyle(.grouped) }
         }
         .frame(width: 520, height: 480)
+        .onReceive(NotificationCenter.default.publisher(for: .showUpdates)) { _ in pane = .updates }
+        .onAppear { if Updater.app.isWorking { pane = .updates } }
     }
 }
 

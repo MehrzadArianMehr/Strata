@@ -22,6 +22,7 @@ struct Check {
         case nil:
             ReaderChecks().all()
             try await HistoryChecks().all()
+            try await UpdateCheck().run()
             print("\(Tally.shared.passed) passed, \(Tally.shared.failed) failed")
             exit(Tally.shared.failed == 0 ? 0 : 1)
         default: print("usage: strata-check [read FILE… | compare OLD NEW | scan FOLDER | damage FILE…]")

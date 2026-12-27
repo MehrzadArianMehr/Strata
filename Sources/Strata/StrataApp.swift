@@ -15,6 +15,7 @@ struct StrataApp: App {
         }
         .defaultSize(width: 1240, height: 780)
         .commands {
+            CommandGroup(after: .appInfo) { UpdateCommand() }
             CommandGroup(replacing: .newItem) {
                 Button("Add Folder…") { library.chooseFolder() }.keyboardShortcut("o")
                 Button("Look for Changes") { library.lookEverywhere() }.keyboardShortcut("r").disabled(library.folders.isEmpty)
@@ -31,6 +32,12 @@ struct StrataApp: App {
     }
 }
 
+struct UpdateCommand: View {
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View { Button("Check for Updates…") { Updater.app.check(); openSettings(); NotificationCenter.default.post(name: .showUpdates, object: nil) } }
+}
+
 /// Always there, unlike the window, so it starts the watching.
 struct MenuIcon: View {
     @Environment(Library.self) private var library
@@ -39,7 +46,10 @@ struct MenuIcon: View {
     var body: some View {
         Image(systemName: "square.3.layers.3d")
             .accessibilityLabel("Strata")
-            .onAppear { library.start() }
+            .onAppear {
+                library.start()
+                Updater.app.start { [library] in library.folders.contains(where: \.isScanning) }
+            }
             .onChange(of: library.notice) {
                 guard library.notice != nil else { return }
                 openWindow(id: "main")
@@ -81,6 +91,8 @@ struct MenuPanel: View {
 final class Delegate: NSObject, NSApplicationDelegate {
     @MainActor var library: Library?
 
+    func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { Updater.app.quit() } }
+
     /// Keeps watching with the window closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
@@ -96,6 +108,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard let library else { return NSApp.terminate(nil) }
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 NSApp.appearance = NSAppearance(named: appearance)
+                await settings(library, appearance, target)
                 let projects = library.folders.flatMap { folder in folder.documents.map { ProjectID(folder: folder.id, document: $0.id) } }
                 if projects.isEmpty { await picture("welcome", appearance, target) }
                 for (index, project) in projects.prefix(Int(ProcessInfo.processInfo.environment["STRATA_PROJECTS"] ?? "") ?? 6).enumerated() {
@@ -110,6 +123,20 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor private func settings(_ library: Library, _ appearance: NSAppearance.Name, _ folder: String) async {
+        let view = NSHostingView(rootView: SettingsWindow(pane: .updates).environment(library))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 520), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderBack(nil)
+        try? await Task.sleep(for: .seconds(2))
+        if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appending(path: "settings-\(appearance == .aqua ? "light" : "dark").png"))
+        }
+        window.close()
+    }
+
     @MainActor private func picture(_ name: String, _ appearance: NSAppearance.Name, _ folder: String) async {
         try? await Task.sleep(for: .milliseconds(1200))
         guard let window = NSApp.windows.first(where: { $0.styleMask.contains(.resizable) && $0.frame.width > 600 }), let view = window.contentView?.superview,
@@ -120,4 +147,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     #endif
 }
 
-extension Notification.Name { static let showPage = Notification.Name("StrataShowPage") }
+extension Notification.Name {
+    static let showPage = Notification.Name("StrataShowPage")
+    static let showUpdates = Notification.Name("StrataShowUpdates")
+}

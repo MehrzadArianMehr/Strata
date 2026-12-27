@@ -32,6 +32,8 @@ cp Resources/Info.plist "$app/Contents/"
 /bin/rm -rf "$app/Contents/Resources/Art"
 cp -R Resources/Art "$app/Contents/Resources/Art"
 lipo -create "${bins[@]}" -output "$app/Contents/MacOS/$name"
+# The symbols name every folder of the Mac it was built on.
+strip -S -x "$app/Contents/MacOS/$name" 2>/dev/null
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 echo "$app ($(lipo -archs "$app/Contents/MacOS/$name"))"
