@@ -49,7 +49,7 @@ The full list, with a switch for each app, is under **Settings › Apps**.
 
 The first time you open it, macOS may block it because it isn't notarized by Apple. Then choose **System Settings › Privacy & Security › Open Anyway**. Updates from inside the app don't ask again.
 
-Strata keeps itself up to date: a few times a day it asks GitHub for a new version, checks the download's checksum and signature, and installs it when you're not using the app. Turn this off, or check by hand, in Settings › Updates.
+Strata keeps itself up to date: a few times a day it asks GitHub for a new version, checks the download's checksum and signature, and installs it when you're not using the app. Turn this off, or check by hand, in **Settings › Updates**.
 
 ## Good to know
 
