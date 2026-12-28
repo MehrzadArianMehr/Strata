@@ -65,3 +65,7 @@ This makes `dist/Strata.app` for Intel and Apple Silicon. To run the checks:
 ```bash
 swift run -c release -Xswiftc -enable-testing strata-check
 ```
+
+## License
+
+© 2026 Mehrzad ArianMehr. All rights reserved. You can use the releases and build the source for personal use. Copying, redistributing or reusing the code in another product requires written permission. See [LICENSE](LICENSE).
