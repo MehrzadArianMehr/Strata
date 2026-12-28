@@ -1,12 +1,19 @@
-# Strata
+<a href="https://github.com/MehrzadArianMehr/Strata/releases/latest"><img src="docs/readme/hero.png" width="100%" alt="Strata. Every change. Always a way back."></a>
 
-<img src="Resources/Strata.png" width="128" alt="A glass folder holding a Mac pointer and a photo on a lavender tile">
+<p align="center">
+  <a href="https://github.com/MehrzadArianMehr/Strata/releases/latest">Download ›</a>&nbsp;&nbsp;&nbsp;&nbsp;<a href="#start">How to start ›</a>
+  <br>
+  <sub>macOS 15 or later · Intel and Apple Silicon</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/stat-1.png" width="49%" alt="">
+  <img src="docs/readme/stat-2.png" width="49%" alt="">
+</p>
+
+<br>
 
 Version history for creative projects. Every time you save, Strata keeps a version, tells you what changed, and lets you go back.
-
-For macOS 15 or later, on Intel and Apple Silicon.
-
-<img src="Resources/Screenshot.png" width="820" alt="Strata showing the versions of an Ableton Live project, a dial to move through them, and what changed">
 
 ## What it does
 
